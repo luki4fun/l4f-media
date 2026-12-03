@@ -47,8 +47,7 @@ mod tests {
         ] {
             fuzz_media(input);
         }
-        let dir =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/regressions/media");
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regressions/media");
         for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             fuzz_media(&std::fs::read(file.path()).unwrap());
         }

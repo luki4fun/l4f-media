@@ -1283,7 +1283,7 @@ fn every_hard_picture_is_done_in_time() {
         ("gif frames past the screen", many_big_frames),
         ("a 49 Mpx PNG", big_still),
     ];
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/regressions/media");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regressions/media");
     for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         hard.push(("a fuzz regression", std::fs::read(file.path()).unwrap()));
     }

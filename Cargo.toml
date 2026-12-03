@@ -1,9 +1,11 @@
 [package]
-name = "voipc-media"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
+name = "l4f-media"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.99"
+description = "Untrusted pictures (PNG/APNG, GIF, WebP, JPEG) decoded by memory-safe Rust under fixed budgets, written out as fresh PNG"
+repository = "https://github.com/luki4fun/l4f-media"
 publish = false
 
 # Pictures nobody here made: decoded only by memory-safe Rust, and shown only
