@@ -18,6 +18,7 @@ mod exif;
 mod pack;
 mod resize;
 mod strip;
+mod webp;
 
 #[cfg(any(test, fuzzing))]
 pub mod fuzz;
@@ -40,7 +41,7 @@ pub fn png(rgba: Vec<u8>, w: u32, h: u32) -> Result<Vec<u8>> {
 
 /// Bumped whenever what `sanitize` writes may change: a copy cached under an
 /// older version is made again (a decoder fix reaches every cached picture).
-pub const SANITIZER_VERSION: u32 = 1;
+pub const SANITIZER_VERSION: u32 = 2;
 
 /// What a picture is shown as, and so how big it may be.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

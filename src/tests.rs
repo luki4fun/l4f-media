@@ -390,6 +390,134 @@ fn webp_still_and_animated() {
     assert!(anim.still.is_some());
 }
 
+/// A `w` × `h` animated WebP: per frame its place, its size, its one colour, and whether its
+/// area is cleared before the next.
+type WebpFrame = ((u32, u32), (u32, u32), [u8; 4], bool);
+
+fn animated_webp(w: u32, h: u32, frames: &[WebpFrame]) -> Vec<u8> {
+    let le24 = |v: u32| v.to_le_bytes()[..3].to_vec();
+    let mut out = [b"RIFF\0\0\0\0WEBPVP8X".as_slice(), &10u32.to_le_bytes()].concat();
+    out.extend([0x12, 0, 0, 0]); // moves, and has alpha
+    out.extend([le24(w - 1), le24(h - 1)].concat());
+    out = with_chunk(&out, b"ANIM", &[0; 6]);
+    for &((x, y), (fw, fh), colour, clears) in frames {
+        let mut one = Vec::new();
+        image_webp::WebPEncoder::new(&mut one)
+            .encode(
+                &rgba(fw, fh, |_, _| colour),
+                fw,
+                fh,
+                image_webp::ColorType::Rgba8,
+            )
+            .unwrap();
+        let mut frame = [x / 2, y / 2, fw - 1, fh - 1, 100].map(le24).concat();
+        frame.push(u8::from(clears)); // drawn over what is there
+        frame.extend_from_slice(&one[12..]);
+        out = with_chunk(&out, b"ANMF", &frame);
+    }
+    out
+}
+
+#[test]
+fn a_cleared_webp_frame_takes_only_its_own_area_along() {
+    // A full picture, a small one in it that is cleared again, then a full one with a hole
+    // everywhere: "nothing changed". libwebp writes this when asked for small files
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let file = animated_webp(
+        8,
+        2,
+        &[
+            ((0, 0), (8, 2), red, false),
+            ((4, 0), (2, 2), blue, true),
+            ((0, 0), (8, 2), [0; 4], false),
+        ],
+    );
+    let clean = sanitize(&file, Profile::Sticker).unwrap();
+    let (w, _, f) = frames_of(&clean.png);
+    let alpha: Vec<u8> = (0..8).map(|x| px(&f[2], w, x, 0)[3]).collect();
+    assert_eq!(alpha, [255, 255, 255, 255, 0, 0, 255, 255]);
+}
+
+/// A lossy picture's chunk whose header says `w` × `h`, with next to nothing in it.
+fn empty_vp8(w: u16, h: u16) -> Vec<u8> {
+    let first_part = 1000u32;
+    let mut out = b"VP8 ".to_vec();
+    out.extend((10 + first_part + 1000).to_le_bytes());
+    // A key frame, shown
+    out.extend(&((1 << 4) | (first_part << 5)).to_le_bytes()[..3]);
+    out.extend([0x9d, 0x01, 0x2a]);
+    out.extend([w.to_le_bytes(), h.to_le_bytes()].concat());
+    out.resize(8 + 10 + first_part as usize + 1000, 0);
+    out
+}
+
+#[test]
+fn a_webp_frame_with_alpha_is_the_size_it_says() {
+    let file = |says: u8, inner: u16, name: &[u8; 4]| {
+        let mut out = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0".to_vec();
+        out.extend([0x12, 0, 0, 0, 63, 0, 0, 63, 0, 0]);
+        out = with_chunk(&out, b"ANIM", &[0; 6]);
+        let mut frame = vec![
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            says - 1,
+            0,
+            0,
+            says - 1,
+            0,
+            0,
+            100,
+            0,
+            0,
+            0,
+        ];
+        // Alpha as it is, one byte a pixel
+        let alpha = vec![255; 1 + usize::from(says) * usize::from(says)];
+        frame.extend(b"ALPH");
+        frame.extend((alpha.len() as u32).to_le_bytes());
+        frame.extend([&[0], &alpha[1..], &vec![0; alpha.len() % 2]].concat());
+        frame.extend(name);
+        frame.extend(&empty_vp8(inner, inner)[4..]);
+        with_chunk(&out, b"ANMF", &frame)
+    };
+    let clean = sanitize(&file(16, 16, b"VP8 "), Profile::Sticker).unwrap();
+    assert_eq!((clean.w, clean.h), (64, 64));
+    for (says, inner) in [(16, 32), (32, 16), (16, 0)] {
+        // The decoder takes what stands behind the alpha for the picture, whatever its name
+        for name in [b"VP8 ", b"xP8 "] {
+            let out = sanitize(&file(says, inner, name), Profile::Sticker);
+            assert!(matches!(out, Err(Error::Corrupt(_))), "{says} {inner}");
+        }
+    }
+}
+
+#[test]
+fn a_webp_frame_that_is_cleared_leaves_no_trail() {
+    let (red, blue) = ([255, 0, 0, 255], [0, 0, 255, 255]);
+    let moves = |clears| {
+        let file = animated_webp(
+            8,
+            2,
+            &[((0, 0), (2, 2), red, clears), ((4, 0), (2, 2), blue, false)],
+        );
+        let clean = sanitize(&file, Profile::Sticker).unwrap();
+        assert_eq!((clean.w, clean.h, clean.frames), (8, 2, 2));
+        let (w, _, f) = frames_of(&clean.png);
+        // Drawing over what is there rounds by one
+        let near = |a: [u8; 4], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 3);
+        assert!(near(px(&f[0], w, 0, 0), red));
+        assert!(near(px(&f[1], w, 4, 0), blue));
+        let left = px(&f[1], w, 0, 0);
+        (left[3] == 0, near(left, red))
+    };
+    assert_eq!(moves(true), (true, false), "the first square is gone");
+    assert_eq!(moves(false), (false, true), "one not cleared stays");
+}
+
 /// An EXIF block (its TIFF data) saying orientation `o`, and nothing else.
 fn exif_tiff(o: u16) -> Vec<u8> {
     [
@@ -1242,6 +1370,36 @@ fn a_header_tells_a_pictures_size_and_nothing_is_decoded() {
     assert_eq!(probe(&png[..20]), None, "cut short");
 }
 
+/// A grey baseline JPEG, 16384 × 8, whose one scan of 13 bytes comes `scans` times over. Each is
+/// a row of blocks to decode again.
+fn jpeg_of_scans(scans: usize) -> Vec<u8> {
+    let table = |class: u8| {
+        // One code, one bit long, for the symbol 0: no difference, or no more in this block
+        let mut out = vec![0xFF, 0xC4, 0, 20, class, 1];
+        out.extend([0; 16]);
+        out
+    };
+    let mut out = vec![0xFF, 0xD8, 0xFF, 0xDB, 0, 67, 0];
+    out.extend([1; 64]);
+    out.extend([0xFF, 0xC0, 0, 17, 8, 0, 8, 0x40, 0, 3]);
+    out.extend([1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+    out.extend([table(0x00), table(0x10)].concat());
+    out.extend([0xFF, 0xDA, 0, 8, 1, 1, 0, 0, 0x3F, 0, 0, 0, 0].repeat(scans));
+    out.extend([0xFF, 0xD9]);
+    out
+}
+
+#[test]
+fn a_jpeg_that_repeats_its_scan_is_refused() {
+    assert!(sanitize(&jpeg_of_scans(3), Profile::Photo).is_ok());
+    let out = sanitize(&jpeg_of_scans(200), Profile::Photo);
+    assert!(
+        matches!(out, Err(Error::Corrupt(_))),
+        "{:?}",
+        out.map(|c| c.w)
+    );
+}
+
 /// Every hard picture there is, done in time: what a budget missed would show
 /// here as a picture that takes long (the GIF whose frames are bigger than its
 /// screen took seconds per viewer in 1.4). Timed in a release build only,
@@ -1282,6 +1440,7 @@ fn every_hard_picture_is_done_in_time() {
     let mut hard = vec![
         ("gif frames past the screen", many_big_frames),
         ("a 49 Mpx PNG", big_still),
+        ("a JPEG of the same scan", jpeg_of_scans(400_000)),
     ];
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fuzz/regressions/media");
     for file in std::fs::read_dir(dir).into_iter().flatten().flatten() {

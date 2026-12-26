@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 use std::io::Cursor;
 
-use crate::{exif, Error, Result};
+use crate::{exif, webp, Error, Result};
 
 /// The longest side read at all.
 pub const MAX_SIDE: u32 = 16_384;
@@ -15,6 +15,10 @@ pub const MAX_FRAME_PIXELS: u64 = 50_000_000;
 /// A moving picture's canvas: 4096 × 4096. Composing frames holds two.
 pub const MAX_ANIMATION_PIXELS: u64 = 16_777_216;
 pub const MAX_FRAMES: usize = 300;
+/// What a WebP's metadata, and a lossless one's tables, may take beside its pixels. A real
+/// picture's tables take a few megabytes: libwebp writes 2600 groups of them at most, a file made
+/// to hurt 65536.
+const MAX_WEBP_SIDE_BYTES: usize = 64 << 20;
 /// Canvas pixels over all frames: every frame goes to the sink as a whole
 /// canvas, however small its own rectangle, so this bounds both the time a
 /// file takes and the frames kept of it.
@@ -81,7 +85,9 @@ pub fn sniff(b: &[u8]) -> std::result::Result<Format, &'static str> {
 pub fn probe(b: &[u8]) -> Option<(u32, u32)> {
     match sniff(b).ok()? {
         Format::Png => {
-            let rd = png::Decoder::new(Cursor::new(b)).read_info().ok()?;
+            let mut d = png::Decoder::new(Cursor::new(b));
+            skip_unused(&mut d);
+            let rd = d.read_info().ok()?;
             Some((rd.info().width, rd.info().height))
         }
         Format::Gif => {
@@ -264,12 +270,20 @@ fn clear(canvas: &mut [u8], w: u32, x0: u32, y0: u32, rw: u32, rh: u32) {
     }
 }
 
+/// Leave a PNG's colour profile and texts packed: nothing here reads them, and a small file can
+/// hold hundreds of megabytes of them.
+fn skip_unused(d: &mut png::Decoder<Cursor<&[u8]>>) {
+    d.set_ignore_iccp_chunk(true);
+    d.set_ignore_text_chunk(true);
+}
+
 fn png_frames(b: &[u8], sink: &mut dyn Sink) -> Result<Read> {
     let limits = png::Limits {
         bytes: (MAX_FRAME_PIXELS * 4) as usize,
     };
     let mut dec = png::Decoder::new_with_limits(Cursor::new(b), limits);
     dec.set_transformations(png::Transformations::normalize_to_color8());
+    skip_unused(&mut dec);
     let mut rd = dec.read_info().map_err(corrupt)?;
     let (w, h) = (rd.info().width, rd.info().height);
     check(w, h)?;
@@ -441,7 +455,8 @@ fn webp_frames(b: &[u8], sink: &mut dyn Sink) -> Result<Read> {
     let mut d = image_webp::WebPDecoder::new(Cursor::new(b)).map_err(corrupt)?;
     let (w, h) = d.dimensions();
     check(w, h)?;
-    d.set_memory_limit((MAX_FRAME_PIXELS * 4) as usize);
+    webp::check_inner_sizes(b, w, h)?;
+    d.set_memory_limit(MAX_WEBP_SIDE_BYTES);
     let orientation = d
         .exif_metadata()
         .ok()

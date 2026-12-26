@@ -1,6 +1,6 @@
 [package]
 name = "l4f-media"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 rust-version = "1.99"
@@ -15,8 +15,10 @@ publish = false
 [dependencies]
 png = "0.18"
 gif = { version = "0.14", default-features = false, features = ["std"] }
-image-webp = "0.2"
-zune-jpeg = { version = "0.5", default-features = false, features = ["std"] }
+# 0.2.5 and two fixes its upstream has not merged (vendor/README.md)
+image-webp = { path = "vendor/image-webp" }
+# 0.5.17: no more than 100 scans, in a baseline JPEG too
+zune-jpeg = { version = "0.5.17", default-features = false, features = ["std"] }
 zune-core = "0.5"
 # The pack reader's inflate, capped while it runs (pack.rs)
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
